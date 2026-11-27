@@ -10,6 +10,8 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 _RECONCILE_PATH = Path(__file__).resolve().parents[1] / "tools" / "reconcile_tabs.py"
 _spec = importlib.util.spec_from_file_location("reconcile_tabs", _RECONCILE_PATH)
 reconcile_tabs = importlib.util.module_from_spec(_spec)
@@ -73,3 +75,16 @@ def test_rows_from_values_pads_short_rows_and_numbers_rows():
     }
     assert rows[1]["_row"] == 3
     assert reconcile_tabs._rows_from_values([]) == []
+
+
+def test_invoke_non_json_stdout_raises_reconcile_error(monkeypatch):
+    """CLI が JSON でない出力を返したら ReconcileError に変換する。"""
+
+    class _Completed:
+        returncode = 0
+        stdout = "not json at all"
+        stderr = ""
+
+    monkeypatch.setattr(reconcile_tabs.subprocess, "run", lambda *a, **k: _Completed())
+    with pytest.raises(reconcile_tabs.ReconcileError):
+        reconcile_tabs._invoke("cli", "sheet-id", ["sheets"], {})

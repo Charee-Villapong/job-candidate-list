@@ -335,6 +335,63 @@ def test_reconcile_result_match_single_phrase():
     assert result["diffs"] == []
 
 
+def test_reconcile_result_mismatch_substring_prefix_not_matched():
+    """部分文字列一致で見逃さない: 結果「選考中」vs 一覧「書類選考中」。"""
+    results = [
+        _results_row(
+            "サンプル物産", "プロジェクトマネージャー", "2026-11-11", "選考中", 2
+        )
+    ]
+    listed = [_list_row("サンプル物産", "2026-11-11", "書類選考中", 2)]
+    result = reconcile_tabs.reconcile(results, listed, [], CONFIG)
+    assert len(result["diffs"]) == 1
+    assert result["diffs"][0]["kind"] == "result_mismatch"
+
+
+def test_reconcile_result_mismatch_offer_vs_offer_declined():
+    """部分文字列一致で見逃さない: 結果「内定」vs 一覧「内定辞退」。"""
+    results = [
+        _results_row(
+            "サンプル物産", "プロジェクトマネージャー", "2026-11-11", "内定", 2
+        )
+    ]
+    listed = [_list_row("サンプル物産", "2026-11-11", "内定辞退", 2)]
+    result = reconcile_tabs.reconcile(results, listed, [], CONFIG)
+    assert len(result["diffs"]) == 1
+    assert result["diffs"][0]["kind"] == "result_mismatch"
+
+
+def test_reconcile_result_match_delimited_phrases():
+    """区切り文字で並んだ複数結果はトークン集合の一致で一致扱いにする。"""
+    results = [
+        _results_row(
+            "サンプル物産", "プロジェクトマネージャー", "2026-11-11", "選考中", 2
+        ),
+        _results_row("サンプル物産", "ITコンサルタント", "2026-11-11", "募集終了", 3),
+    ]
+    listed = [_list_row("サンプル物産", "2026-11-11", "選考中、募集終了", 2)]
+    result = reconcile_tabs.reconcile(results, listed, [], CONFIG)
+    assert result["diffs"] == []
+    assert result["needs_review"] == []
+
+
+def test_reconcile_result_mismatch_second_duplicate_list_row():
+    """一覧に同一キー行が複数ある場合、2行目以降も照合する。"""
+    results = [
+        _results_row(
+            "サンプル物産", "プロジェクトマネージャー", "2026-11-11", "選考中", 2
+        )
+    ]
+    listed = [
+        _list_row("サンプル物産", "2026-11-11", "選考中", 2),
+        _list_row("サンプル物産", "2026-11-11", "募集終了", 3),
+    ]
+    result = reconcile_tabs.reconcile(results, listed, [], CONFIG)
+    mismatches = _by_kind(result, "result_mismatch")
+    assert len(mismatches) == 1
+    assert mismatches[0]["target"] == {"tab": "応募済み企業一覧", "row": 3}
+
+
 def test_reconcile_unparseable_list_result_goes_to_needs_review():
     results = [
         _results_row(
@@ -383,6 +440,15 @@ def test_reconcile_grayed_row_has_no_diff():
     results, listed, candidates = _gray_fixture(True)
     result = reconcile_tabs.reconcile(results, listed, candidates, CONFIG)
     assert result["diffs"] == []
+
+
+def test_reconcile_blank_apply_status_row_is_not_gray_checked():
+    """応募状態が空欄（未応募）の候補行はグレーアウト判定の対象にしない。"""
+    results, listed, candidates = _gray_fixture(False)
+    candidates[0]["応募状態"] = None
+    result = reconcile_tabs.reconcile(results, listed, candidates, CONFIG)
+    assert result["diffs"] == []
+    assert result["needs_review"] == []
 
 
 def test_reconcile_closed_row_not_grayed_has_no_diff():

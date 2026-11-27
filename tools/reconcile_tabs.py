@@ -43,6 +43,10 @@ TAB_CANDIDATES = "候補リスト"
 CLOSED_TEXT = "終了"
 APPLIED_TEXT = "応募済み"
 
+# シート読み取り範囲。列は Z まで（各タブの実列構成は Z 以内で収まる）、
+# 行は上限を超えると静かに欠落するため余裕を持たせる。
+_READ_RANGE = "A1:Z10000"
+
 # 一覧 C 列の単独文言として判定できる既知の結果値。設定ファイルの
 # known_results があればそちらを優先する。
 _DEFAULT_KNOWN_RESULTS = (
@@ -352,99 +356,102 @@ def reconcile(results_rows, list_rows, candidate_rows, config=None) -> dict:
     for key in list_order:
         if key not in results_groups:
             continue
-        list_row = list_groups[key][0]
         company, applied_date = key
         counts = _aggregate_results(results_groups[key], res_h["result"])
         if not counts:
             continue
         summary = _canonical_summary(counts)
-        list_text = str(list_row.get(list_h["result"]) or "")
-        stripped = list_text.strip()
-        target_row = list_row.get("_row")
-        range_ = (
-            f"{tabs['list']}!{columns['list']['result']}{target_row}"
-            if isinstance(target_row, int)
-            else None
-        )
-        parsed = _parse_counted_summary(stripped) if stripped else None
-        if parsed is not None:
-            if parsed == counts:
+        for list_row in list_groups[key]:
+            list_text = str(list_row.get(list_h["result"]) or "")
+            stripped = list_text.strip()
+            target_row = list_row.get("_row")
+            range_ = (
+                f"{tabs['list']}!{columns['list']['result']}{target_row}"
+                if isinstance(target_row, int)
+                else None
+            )
+            parsed = _parse_counted_summary(stripped) if stripped else None
+            if parsed is not None:
+                if parsed == counts:
+                    continue
+                diffs.append(
+                    _diff(
+                        "result_mismatch",
+                        company,
+                        applied_date,
+                        None,
+                        tabs["list"],
+                        target_row,
+                        list_text,
+                        summary,
+                        "一覧の集計文言と、選考結果タブ側の集計が食い違う。"
+                        "一覧の結果列を正しい集計文言に更新する。",
+                        range_=range_,
+                        values=[[summary]],
+                    )
+                )
                 continue
-            diffs.append(
-                _diff(
-                    "result_mismatch",
-                    company,
-                    applied_date,
-                    None,
-                    tabs["list"],
-                    target_row,
-                    list_text,
-                    summary,
-                    "一覧の集計文言と、選考結果タブ側の集計が食い違う。"
-                    "一覧の結果列を正しい集計文言に更新する。",
-                    range_=range_,
-                    values=[[summary]],
+            values_list = list(counts)
+            if stripped == "":
+                diffs.append(
+                    _diff(
+                        "result_mismatch",
+                        company,
+                        applied_date,
+                        None,
+                        tabs["list"],
+                        target_row,
+                        list_text,
+                        summary,
+                        "一覧の結果列が空欄で、選考結果タブ側の集計と食い違う。"
+                        "一覧の結果列に正しい集計文言を入れる。",
+                        range_=range_,
+                        values=[[summary]],
+                    )
                 )
-            )
-            continue
-        values_list = list(counts)
-        if stripped == "":
-            diffs.append(
-                _diff(
-                    "result_mismatch",
-                    company,
-                    applied_date,
-                    None,
-                    tabs["list"],
-                    target_row,
-                    list_text,
-                    summary,
-                    "一覧の結果列が空欄で、選考結果タブ側の集計と食い違う。"
-                    "一覧の結果列に正しい集計文言を入れる。",
-                    range_=range_,
-                    values=[[summary]],
+                continue
+            # 部分文字列一致は使わない（「選考中」⊂「書類選考中」、「内定」⊂
+            # 「内定辞退」のような前方一致ペアで不一致を見逃すため）。一覧の
+            # 文言を区切り文字で割ったトークン集合と結果値の集合が一致する
+            # 場合だけ一致とみなす。
+            tokens = [t for t in re.split(r"[、,，・/／\s]+", stripped) if t]
+            if tokens and sorted(tokens) == sorted(values_list):
+                continue
+            if stripped in known_results:
+                diffs.append(
+                    _diff(
+                        "result_mismatch",
+                        company,
+                        applied_date,
+                        None,
+                        tabs["list"],
+                        target_row,
+                        list_text,
+                        summary,
+                        "一覧の結果文言が、選考結果タブ側の結果と食い違う。"
+                        "一覧の結果列を正しい集計文言に更新する。",
+                        range_=range_,
+                        values=[[summary]],
+                    )
                 )
+                continue
+            review = _diff(
+                "result_mismatch",
+                company,
+                applied_date,
+                None,
+                tabs["list"],
+                target_row,
+                list_text,
+                summary,
+                "一覧の結果文言が集計形式でも単独の結果値でもなく、自動判定しない。",
+                range_=range_,
+                values=[[summary]],
             )
-            continue
-        if len(values_list) == 1 and values_list[0] in stripped:
-            continue
-        if len(values_list) > 1 and all(v in stripped for v in values_list):
-            continue
-        if stripped in known_results:
-            diffs.append(
-                _diff(
-                    "result_mismatch",
-                    company,
-                    applied_date,
-                    None,
-                    tabs["list"],
-                    target_row,
-                    list_text,
-                    summary,
-                    "一覧の結果文言が、選考結果タブ側の結果と食い違う。"
-                    "一覧の結果列を正しい集計文言に更新する。",
-                    range_=range_,
-                    values=[[summary]],
-                )
+            review["reason"] = (
+                "一覧の結果文言を解釈できなかったため自動判定しない。要・手動確認。"
             )
-            continue
-        review = _diff(
-            "result_mismatch",
-            company,
-            applied_date,
-            None,
-            tabs["list"],
-            target_row,
-            list_text,
-            summary,
-            "一覧の結果文言が集計形式でも単独の結果値でもなく、自動判定しない。",
-            range_=range_,
-            values=[[summary]],
-        )
-        review["reason"] = (
-            "一覧の結果文言を解釈できなかったため自動判定しない。要・手動確認。"
-        )
-        needs_review.append(review)
+            needs_review.append(review)
 
     # (3) 一覧にあって選考結果にない
     for key in list_order:
@@ -489,7 +496,7 @@ def reconcile(results_rows, list_rows, candidate_rows, config=None) -> dict:
             results_roles.add((company, role, applied_date))
     for row in candidate_rows or []:
         apply_status = row.get(cand_h["apply_status"])
-        if apply_status is not None and str(apply_status).strip() != APPLIED_TEXT:
+        if str(apply_status or "").strip() != APPLIED_TEXT:
             continue
         if str(row.get(cand_h["status"]) or "").strip() == CLOSED_TEXT:
             continue
@@ -615,7 +622,11 @@ def _invoke(cli: str, spreadsheet_id: str, argv: list, params: dict) -> dict:
         raise ReconcileError(f"CLI 呼び出しに失敗しました ({' '.join(argv)}): {detail}")
     if not completed.stdout.strip():
         return {}
-    return json.loads(completed.stdout)
+    try:
+        return json.loads(completed.stdout)
+    except json.JSONDecodeError as exc:
+        detail = completed.stdout[:300]
+        raise ReconcileError(f"CLI の出力が JSON ではありません: {detail}") from exc
 
 
 def _values_get(cli: str, spreadsheet_id: str, range_: str) -> list:
@@ -807,9 +818,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     tolerance = float(config.get("gray_tolerance", 0.01))
     try:
-        results_values = _values_get(cli, spreadsheet_id, f"{tabs['results']}!A1:Z1000")
-        list_values = _values_get(cli, spreadsheet_id, f"{tabs['list']}!A1:Z1000")
-        cand_values = _values_get(cli, spreadsheet_id, f"{tabs['candidates']}!A1:Z1000")
+        results_values = _values_get(
+            cli, spreadsheet_id, f"{tabs['results']}!{_READ_RANGE}"
+        )
+        list_values = _values_get(cli, spreadsheet_id, f"{tabs['list']}!{_READ_RANGE}")
+        cand_values = _values_get(
+            cli, spreadsheet_id, f"{tabs['candidates']}!{_READ_RANGE}"
+        )
     except ReconcileError as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 1
